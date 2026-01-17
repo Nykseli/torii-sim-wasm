@@ -9,11 +9,11 @@ from typing          import IO
 from vcd             import VCDWriter
 from vcd.gtkw        import GTKWSave
 from vcd.writer      import Variable
-from torii.hdl.ast   import Signal, SignalDict, Value
+from torii.hdl.ast   import Signal, SignalKey, SignalDict, Value
 from torii.hdl.ir    import Fragment
 from torii.sim._base import BaseEngine
 
-from ._wasm_engine   import __version__, WASMSimulation
+from ._wasm_engine   import __version__, WASMSimulation, VCDWriter as VCDR
 from .wasmrtl        import WASMFragmentCompiler
 from .wasmclock      import WASMClockProcess
 from .wasmcoro       import WASMCoroProcess
@@ -34,6 +34,7 @@ class _VCDWriter:
 		traces: Iterable[Signal] = ()
 	) -> None:
 
+		self._rust_vcd = VCDR()
 		self._close_vcd = False
 		self._close_gtkw = False
 		if isinstance(vcd_file, str):
@@ -111,12 +112,22 @@ class _VCDWriter:
 							var_name_suffix = var_name
 						else:
 							var_name_suffix = f'{var_name}${suffix}'
+						# TODO: self.vcd_writer.register_var shuold be rustified heres!
+						print("nya!")
+						# print("signalhash", signal.__hash__)
+						# print(dir(signal))
+						# print(hash(SignalKey(signal)))
 						if signal not in self.vcd_vars:
 							vcd_var = self.vcd_writer.register_var(
 								scope = var_scope, name = var_name_suffix,
 								var_type = var_type, size = var_size, init = var_init)
+							self._rust_vcd.register_var(
+								signal = SignalKey(signal),
+								scope = var_scope, name = var_name_suffix,
+								var_type = var_type, size = var_size, init = var_init)
 							self.vcd_vars[signal] = vcd_var
 						else:
+							raise Exception("No existing vcd_vars allowed yet!")
 							self.vcd_writer.register_alias(
 								scope = var_scope, name = var_name_suffix,
 								var = self.vcd_vars[signal])
@@ -126,8 +137,12 @@ class _VCDWriter:
 
 				if signal not in self.gtkw_names:
 					self.gtkw_names[signal] = (*var_scope, var_name_suffix)
+		self._rust_vcd.end()
 
 	def update(self, timestamp, signal, value):
+		# print(type(timestamp), timestamp)
+		self._rust_vcd.update(int(timestamp), SignalKey(signal), value)
+
 		vcd_var = self.vcd_vars.get(signal)
 		if vcd_var is None:
 			return
