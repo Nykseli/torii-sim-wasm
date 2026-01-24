@@ -113,7 +113,6 @@ class _VCDWriter:
 						else:
 							var_name_suffix = f'{var_name}${suffix}'
 						# TODO: self.vcd_writer.register_var shuold be rustified heres!
-						print("nya!")
 						# print("signalhash", signal.__hash__)
 						# print(dir(signal))
 						# print(hash(SignalKey(signal)))
@@ -137,7 +136,7 @@ class _VCDWriter:
 
 				if signal not in self.gtkw_names:
 					self.gtkw_names[signal] = (*var_scope, var_name_suffix)
-		self._rust_vcd.end()
+		self._rust_vcd.initialize()
 
 	def update(self, timestamp, signal, value):
 		# print(type(timestamp), timestamp)
@@ -154,6 +153,7 @@ class _VCDWriter:
 		self.vcd_writer.change(vcd_var, timestamp, var_value)
 
 	def close(self, timestamp):
+		self._rust_vcd.close(int(timestamp))
 		if self.vcd_writer is not None:
 			self.vcd_writer.close(timestamp)
 
@@ -211,7 +211,7 @@ class WASMSimEngine(BaseEngine):
 
 		for vcd_writer in self._vcd_writers:
 			for signal_state in changed:
-				vcd_writer.update(self._timeline.now, signal_state.signal, signal_state.curr.get())
+				vcd_writer.update(int(self._timeline.now), SignalKey(signal_state.signal), signal_state.curr.get())
 
 	def advance(self):
 		self._step()
@@ -228,9 +228,10 @@ class WASMSimEngine(BaseEngine):
 		traces: Iterable[Signal]
 	) -> Generator[None, None, None]:
 		vcd_writer = _VCDWriter(self._frag, vcd_file = vcd_file, gtkw_file = gtkw_file, traces = traces)
+		vcd_writer = vcd_writer._rust_vcd
 		try:
 			self._vcd_writers.append(vcd_writer)
 			yield
 		finally:
-			vcd_writer.close(self._timeline.now)
+			vcd_writer.close(int(self._timeline.now))
 			self._vcd_writers.remove(vcd_writer)
