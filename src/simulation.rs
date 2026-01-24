@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock},
 };
 
 use pyo3::{
@@ -101,24 +101,32 @@ impl WASMTimeline {
 
 #[pyclass]
 pub struct WASMSignalState {
-    #[pyo3(get)]
     pub signal: Py<PyAny>,
     #[pyo3(get)]
     pub curr: WASMValue,
     #[pyo3(get)]
     pub next: WASMValue,
     pub waiters: Py<PyDict>,
-    pub pending: Py<PySet>,
+    pub pending: Arc<RwLock<Vec<Self>>>,
 }
 
 #[pymethods]
 impl WASMSignalState {
-    #[new]
+    fn update(&mut self, value: u64) -> PyResult<()> {
+        if self.next.get() != value {
+            return self.set(value);
+        }
+
+        return Ok(());
+    }
+}
+
+impl WASMSignalState {
     fn new(
         instance: &WASMInstance,
         index: usize,
         signal: Py<PyAny>,
-        pending: Py<PySet>,
+        pending: Arc<RwLock<Vec<Self>>>,
     ) -> PyResult<Self> {
         Python::attach(|py| {
             let signal_size = signal.bind(py).len()? as u64;
@@ -134,19 +142,9 @@ impl WASMSignalState {
     }
 
     fn set(&mut self, value: u64) -> PyResult<()> {
-        Python::attach(|py| {
-            self.next.set(value);
-            self.pending.bind(py).add(self.py_clone())?;
-            Ok(())
-        })
-    }
-
-    fn update(&mut self, value: u64) -> PyResult<()> {
-        if self.next.get() != value {
-            return self.set(value);
-        }
-
-        return Ok(());
+        self.next.set(value);
+        self.pending.write().unwrap().push(self.py_clone());
+        Ok(())
     }
 
     fn commit(&mut self) -> PyResult<bool> {
@@ -172,7 +170,7 @@ impl WASMSignalState {
             curr: self.curr,
             next: self.next,
             signal: self.signal.clone_ref(py),
-            pending: self.pending.clone_ref(py),
+            pending: self.pending.clone(),
             waiters: self.waiters.clone_ref(py),
         })
     }
@@ -181,7 +179,7 @@ impl WASMSignalState {
 #[pyclass]
 pub struct WASMSimulation {
     pub timeline: WASMTimeline,
-    pub pending: Py<PySet>,
+    pub pending: Arc<RwLock<Vec<WASMSignalState>>>,
     pub signals: Py<PyAny>,
     pub slots: Vec<WASMSignalState>,
     // memory needs to be ArcMutex so we can have thread safe copies of
@@ -193,14 +191,15 @@ pub struct WASMSimulation {
 impl WASMSimulation {
     #[new]
     pub fn new(signals: Py<PyAny>) -> Self {
-        Python::attach(|py| Self {
+        Self {
             timeline: WASMTimeline::new(),
             signals,
             slots: Vec::new(),
             // TODO: return error instead of unwrap
-            pending: PySet::empty(py).unwrap().into(),
+            // pending: PySet::empty(py).unwrap().into(),
+            pending: Arc::new(RwLock::new(Vec::new())),
             memory: Arc::new(Mutex::new(WASMInstance::new())),
-        })
+        }
     }
 
     fn get_signal(&mut self, signal: Py<PyAny>) -> PyResult<usize> {
@@ -215,7 +214,7 @@ impl WASMSimulation {
                     &self.memory.lock().unwrap(),
                     index,
                     signal.clone_ref(py),
-                    self.pending.clone_ref(py),
+                    self.pending.clone(),
                 )?);
                 self.signals
                     .bind(py)
@@ -229,27 +228,30 @@ impl WASMSimulation {
         self.slots[index].py_clone()
     }
 
-    #[pyo3(signature = (changed = None))]
     pub fn commit(&mut self, changed: Option<Py<PySet>>) -> PyResult<bool> {
-        Python::attach(|py| {
-            let mut converged = true;
-            for signal_state in self.pending.bind(py).iter() {
-                if signal_state.call_method0("commit")?.extract::<bool>()? {
-                    converged = false;
-                }
+        let mut converged = true;
+        let pending = &mut self.pending.write().unwrap();
+        for signal_state in pending.iter_mut() {
+            if signal_state.commit()? {
+                converged = false;
             }
+        }
+        //
+        if let Some(changed) = changed {
+            // TODO: the update function should be added to Pyo3
+            // changed.bind(py).update(self.pending.bind(py));
 
-            if let Some(changed) = changed {
-                // TODO: the update function should be added to Pyo3
-                // changed.bind(py).update(self.pending.bind(py));
-                changed
-                    .bind(py)
-                    .call_method1("update", (self.pending.bind(py),))?;
-            }
+            // TODO: changed can be a rust type now
+            // changed
+            // .bind(py)
+            // .call_method1("update", (self.pending.bind(py),))?;
+        }
 
-            self.pending.bind(py).clear();
-            Ok(converged)
-        })
+        // self.pending.bind(py).clear();
+        // self.pending.write().unwrap().clear();
+        pending.clear();
+
+        Ok(converged)
     }
 
     fn wait_interval(&mut self, process: Py<PyAny>, interval: Option<f64>) -> PyResult<()> {
