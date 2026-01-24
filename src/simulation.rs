@@ -180,8 +180,7 @@ impl WASMSignalState {
 
 #[pyclass]
 pub struct WASMSimulation {
-    #[pyo3(get)]
-    pub timeline: Py<WASMTimeline>,
+    pub timeline: WASMTimeline,
     pub pending: Py<PySet>,
     pub signals: Py<PyAny>,
     pub slots: Vec<WASMSignalState>,
@@ -195,7 +194,7 @@ impl WASMSimulation {
     #[new]
     pub fn new(signals: Py<PyAny>) -> Self {
         Python::attach(|py| Self {
-            timeline: WASMTimeline::new().into_pyobject(py).unwrap().unbind(),
+            timeline: WASMTimeline::new(),
             signals,
             slots: Vec::new(),
             // TODO: return error instead of unwrap
@@ -254,10 +253,7 @@ impl WASMSimulation {
     }
 
     fn wait_interval(&mut self, process: Py<PyAny>, interval: Option<f64>) -> PyResult<()> {
-        Python::attach(|py| {
-            self.timeline.borrow_mut(py).delay(interval, process)?;
-            Ok(())
-        })
+        self.timeline.delay(interval, process)
     }
 
     #[pyo3(signature = (process, signal, *, trigger = None))]

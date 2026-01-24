@@ -59,12 +59,7 @@ impl WASMSimEngineRS {
     pub fn advance(&mut self) -> PyResult<bool> {
         Python::attach(|py| {
             self.step(py)?;
-            // timeline can now be fully rustified?
-            self.state
-                .borrow_mut(py)
-                .timeline
-                .borrow_mut(py)
-                .advance()?;
+            self.state.borrow_mut(py).timeline.advance()?;
             for process in self.processes.bind(py).iter() {
                 if !process.getattr("passive")?.extract::<bool>()? {
                     return Ok(true);
@@ -76,6 +71,6 @@ impl WASMSimEngineRS {
     }
 
     pub fn now(&self) -> f64 {
-        Python::attach(|py| self.state.borrow(py).timeline.borrow(py).now)
+        Python::attach(|py| self.state.borrow(py).timeline.now)
     }
 }
