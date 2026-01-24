@@ -13,7 +13,7 @@ from torii.hdl.ast   import Signal, SignalKey, SignalDict, Value
 from torii.hdl.ir    import Fragment
 from torii.sim._base import BaseEngine
 
-from ._wasm_engine   import __version__, WASMSimulation, VCDWriter as VCDR
+from ._wasm_engine   import __version__, WASMSimulation, VCDWriter as VCDR, WASMSimEngineRS
 from .wasmrtl        import WASMFragmentCompiler
 from .wasmclock      import WASMClockProcess
 from .wasmcoro       import WASMCoroProcess
@@ -177,50 +177,42 @@ class _VCDWriter:
 class WASMSimEngine(BaseEngine):
 	def __init__(self, fragment: Fragment) -> None:
 		self._state = WASMSimulation(SignalDict())
-		self._timeline = self._state.timeline
 		self._frag = fragment
 		self._processes = WASMFragmentCompiler(self._state)(self._frag)
-		self._vcd_writers = []
+		self._engine = WASMSimEngineRS(self._state, fragment, self._processes)
+		self._vcd_writers = self._engine.vcd_writers
+		# self._timeline = self._state.timeline
+		# self._engine = WASMSimEngineRS(SignalDict(), fragment, self._processes)
 
 	def add_coroutine_process(self, process, *, default_cmd):
-		self._processes.add(
+		# self._processes.add(
+			# WASMCoroProcess(self._state, self._frag, process, default_cmd = default_cmd)
+		# )
+		self._engine.add_process(
 			WASMCoroProcess(self._state, self._frag.domains, process, default_cmd = default_cmd)
 		)
 
 	def add_clock_process(self, clock, *, phase, period):
-		self._processes.add(
+		# self._processes.add(
+			# WASMClockProcess(self._state, clock, phase = phase, period = period)
+		# )
+		self._engine.add_process(
 			WASMClockProcess(self._state, clock, phase = phase, period = period)
 		)
 
 	def reset(self):
 		pass
 
-	def _step(self):
-		changed = set() if self._vcd_writers else None
-		# Performs the two phases of a delta cycle in a loop:
-		converged = False
-		while not converged:
-			# 1. eval: run and suspend every non-waiting process once, queueing signal changes
-			for process in self._processes:
-				if process.runnable:
-					process.runnable = False
-					process.run()
-
-			# 2. commit: apply every queued signal change, waking up any waiting processes
-			converged = self._state.commit(changed)
-
-		for vcd_writer in self._vcd_writers:
-			for signal_state in changed:
-				vcd_writer.update(int(self._timeline.now), SignalKey(signal_state.signal), signal_state.curr.get())
-
 	def advance(self):
-		self._step()
-		self._timeline.advance()
-		return any(not process.passive for process in self._processes)
+		# self._step()
+		# self._timeline.advance()
+		# return any(not process.passive for process in self._processes)
+		return self._engine.advance()
 
 	@property
 	def now(self):
-		return self._timeline.now
+		# return self._timeline.now
+		return self._engine.now()
 
 	@contextmanager
 	def write_vcd(
@@ -233,5 +225,5 @@ class WASMSimEngine(BaseEngine):
 			self._vcd_writers.append(vcd_writer)
 			yield
 		finally:
-			vcd_writer.close(int(self._timeline.now))
+			vcd_writer.close(int(self._engine.now()))
 			self._vcd_writers.remove(vcd_writer)

@@ -193,7 +193,7 @@ pub struct WASMSimulation {
 #[pymethods]
 impl WASMSimulation {
     #[new]
-    fn new(signals: Py<PyAny>) -> Self {
+    pub fn new(signals: Py<PyAny>) -> Self {
         Python::attach(|py| Self {
             timeline: WASMTimeline::new().into_pyobject(py).unwrap().unbind(),
             signals,
@@ -231,7 +231,7 @@ impl WASMSimulation {
     }
 
     #[pyo3(signature = (changed = None))]
-    fn commit(&mut self, changed: Option<Py<PySet>>) -> PyResult<bool> {
+    pub fn commit(&mut self, changed: Option<Py<PySet>>) -> PyResult<bool> {
         Python::attach(|py| {
             let mut converged = true;
             for signal_state in self.pending.bind(py).iter() {
