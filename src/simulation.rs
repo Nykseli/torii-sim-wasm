@@ -1,15 +1,68 @@
 use std::{
     collections::HashMap,
+    hash::Hash,
+    ops::{Deref, DerefMut},
     sync::{Arc, Mutex, RwLock},
 };
 
-use pyo3::{
-    exceptions::PyValueError,
-    prelude::*,
-    types::{PyDict, PyNone, PySet},
-};
+use pyo3::{exceptions::PyValueError, prelude::*, types::PySet};
 
 use crate::memory::{WASMInstance, WASMValue};
+
+trait PyHasher {
+    fn py_hash(&self) -> PyResult<PyObjHash>;
+}
+
+impl PyHasher for Py<PyAny> {
+    fn py_hash(&self) -> PyResult<PyObjHash> {
+        self.try_into()
+    }
+}
+
+pub struct PyObjHash {
+    pub hash: isize,
+    pub obj: Py<PyAny>,
+}
+
+impl TryFrom<&Py<PyAny>> for PyObjHash {
+    type Error = PyErr;
+
+    fn try_from(value: &Py<PyAny>) -> Result<Self, Self::Error> {
+        Python::attach(|py| {
+            let hash = value.bind(py).hash()?;
+            let value = value.clone_ref(py);
+            Ok(Self { hash, obj: value })
+        })
+    }
+}
+
+impl Hash for PyObjHash {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_isize(self.hash);
+    }
+}
+
+impl PartialEq for PyObjHash {
+    fn eq(&self, other: &Self) -> bool {
+        self.hash == other.hash
+    }
+}
+
+impl Eq for PyObjHash {}
+
+impl Deref for PyObjHash {
+    type Target = Py<PyAny>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.obj
+    }
+}
+
+impl DerefMut for PyObjHash {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.obj
+    }
+}
 
 #[pyclass]
 pub struct WASMTimeline {
@@ -106,7 +159,7 @@ pub struct WASMSignalState {
     pub curr: WASMValue,
     #[pyo3(get)]
     pub next: WASMValue,
-    pub waiters: Py<PyDict>,
+    pub waiters: Arc<RwLock<HashMap<PyObjHash, Option<u64>>>>,
     pub pending: Arc<RwLock<Vec<Self>>>,
 }
 
@@ -134,7 +187,7 @@ impl WASMSignalState {
             Ok(Self {
                 pending,
                 signal,
-                waiters: PyDict::new(py).into(),
+                waiters: Arc::new(RwLock::new(HashMap::new())),
                 curr: WASMValue::new(instance, signal_size, index * 2, value),
                 next: WASMValue::new(instance, signal_size, index * 2 + 1, value),
             })
@@ -155,11 +208,15 @@ impl WASMSignalState {
         self.curr.set(self.next.get());
         Python::attach(|py| {
             let mut awoken_any = false;
-            for (process, trigger) in self.waiters.bind(py).iter() {
-                if trigger.is_none() || trigger.extract::<u64>()? == self.curr.get() {
-                    awoken_any = true;
-                    process.setattr("runnable", true)?;
+            for (process, trigger) in self.waiters.write().unwrap().iter_mut() {
+                if let Some(trigger) = trigger {
+                    if *trigger != self.curr.get() {
+                        continue;
+                    }
                 }
+
+                awoken_any = true;
+                process.bind(py).setattr("runnable", true)?;
             }
             Ok(awoken_any)
         })
@@ -171,7 +228,7 @@ impl WASMSignalState {
             next: self.next,
             signal: self.signal.clone_ref(py),
             pending: self.pending.clone(),
-            waiters: self.waiters.clone_ref(py),
+            waiters: self.waiters.clone(),
         })
     }
 }
@@ -263,45 +320,34 @@ impl WASMSimulation {
         &mut self,
         process: Py<PyAny>,
         signal: Py<PyAny>,
-        trigger: Option<Py<PyAny>>,
+        trigger: Option<u64>,
     ) -> PyResult<()> {
         let index = self.get_signal(signal)?;
-        Python::attach(|py| {
-            // we need to convert the option to python None
-            let trigger = if let Some(trigger) = trigger {
-                trigger
-            } else {
-                PyNone::get(py).as_any().clone().unbind()
-            };
+        let mut waiters = self.slots[index].waiters.write().unwrap();
+        if waiters
+            .get(&process.py_hash()?)
+            .is_some_and(|value| *value == trigger)
+        {
+            return Err(PyErr::new::<PyValueError, _>(
+                "Unable to add trigger for process!",
+            ));
+        }
 
-            let waiters = self.slots[index].waiters.bind(py);
-            if waiters
-                .get_item(process.clone_ref(py))?
-                .is_some_and(|value| value.eq(trigger.clone_ref(py)).unwrap())
-            {
-                return Err(PyErr::new::<PyValueError, _>(
-                    "Unable to add trigger for process!",
-                ));
-            }
-
-            waiters.set_item(process, trigger.clone_ref(py))?;
-            Ok(())
-        })
+        waiters.insert(process.py_hash()?, trigger);
+        Ok(())
     }
 
     fn remove_trigger(&mut self, process: Py<PyAny>, signal: Py<PyAny>) -> PyResult<()> {
         let index = self.get_signal(signal)?;
-        Python::attach(|py| {
-            let waiters = self.slots[index].waiters.bind(py);
-            if waiters.get_item(process.clone_ref(py))?.is_none() {
-                return Err(PyErr::new::<PyValueError, _>(
-                    "Unable to remove trigger for process that's not in the slot list",
-                ));
-            }
+        let mut waiters = self.slots[index].waiters.write().unwrap();
+        if waiters.get(&process.py_hash()?).is_none() {
+            return Err(PyErr::new::<PyValueError, _>(
+                "Unable to remove trigger for process that's not in the slot list",
+            ));
+        }
 
-            waiters.del_item(process)?;
-            Ok(())
-        })
+        waiters.remove(&process.py_hash()?);
+        Ok(())
     }
 
     // TODO: remove this callback from WASMRunner and handle it inside WASMRunner
