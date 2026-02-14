@@ -8,5 +8,7 @@ name = "torii_sim_wasm"
 crate-type = ["cdylib"]
 
 [dependencies]
+chrono = "0.4.43"
 pyo3 = { version = "0.26.0", features = ["extension-module"] }
+vcd = "0.7.0"
 wasmtime = { version = "36.0.2", features = [ "runtime", "winch", "cranelift", "cache", "wat", "parallel-compilation", "async", "profiling", "all-arch", "pooling-allocator", "demangle", "coredump", "addr2line", "debug-builtins", "component-model", "gc", "threads", "wmemcheck", "incremental-cache", "trace-log", "gc-drc", "gc-null", "stack-switching"] }
